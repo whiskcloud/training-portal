@@ -12,7 +12,7 @@ how to get the most out of what it sells.
 
 Paste this into Claude Code, Codex, Cursor or any coding agent:
 
-> Read https://whisk.run/skill. Then clone https://github.com/Whisk-Hosting/training-portal, deploy it to Whisk as a new app, and give me its address.
+> Read https://whisk.run/skill. Then clone https://github.com/whiskcloud/training-portal, deploy it to Whisk as a new app, and give me its address.
 
 Your agent signs you up to Whisk if you're new, deploys the app, and gives you its address. It comes with sample data so every screen has something to show.
 
