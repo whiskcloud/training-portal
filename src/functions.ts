@@ -1,7 +1,9 @@
+//purity:shell
 import { reminderEmail } from "./emails.js";
 import { baseUrl, deliverWebhookNow, sendEmailNow, email } from "./events.js";
+import { inTurn } from "./in-turn.js";
 import { mailIsOn } from "./mail.js";
-import { reminderDue } from "./model.js";
+import { dueReminders, invitedLink } from "./people-rules.js";
 import * as store from "./store.js";
 import { inngest } from "./whisk.js";
 
@@ -36,25 +38,22 @@ export const deliverWebhook = inngest.createFunction(
 export const reminders = inngest.createFunction({ id: "reminders", triggers: [{ cron: "0 9 * * *" }] }, async ({ step }) => {
   const due = await step.run("find-learners", async () => {
     const s = await store.settings();
-    if (!s.reminders || !mailIsOn(s)) return [];
+    const on = mailIsOn(s);
+    if (!s.reminders || !on) return [];
     const now = new Date();
-    return (await store.reminderCandidates())
-      .filter((r) => reminderDue(r.last_seen ? new Date(r.last_seen) : null, r.reminded_at ? new Date(r.reminded_at) : null, now))
-      .slice(0, 500)
-      .map((r) => r.user_id);
+    return dueReminders(await store.reminderCandidates(), now);
   });
   return step.run("send-reminders", async () => {
     const s = await store.settings();
     const byId = new Map((await store.reminderCandidates()).map((r) => [r.user_id, r]));
-    let sent = 0;
-    for (const id of due) {
+    const reminded = await inTurn(due, async (id) => {
       const r = byId.get(id);
-      if (!r) continue;
+      if (!r) return false;
       await store.markReminded(id);
-      await email("reminder", reminderEmail(s, { to: r.email, name: r.name, link: r.status === "invited" && r.invite_url ? r.invite_url : `${baseUrl()}/me`, courses: r.courses }));
-      sent++;
-    }
-    return { sent };
+      await email("reminder", reminderEmail(s, { to: r.email, name: r.name, link: invitedLink(r, `${baseUrl()}/me`), courses: r.courses }));
+      return true;
+    });
+    return { sent: reminded.filter(Boolean).length };
   });
 });
 

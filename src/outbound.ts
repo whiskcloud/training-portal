@@ -1,7 +1,9 @@
+//purity:shell
 import { lookup as dnsLookup, type LookupAddress } from "node:dns";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { BlockList, isIP } from "node:net";
+import { addressFamily, isCallable, isLocalStub } from "./delivery-rules.js";
 
 const ranges: readonly (readonly [string, number, "ipv4" | "ipv6"])[] = [
   ["0.0.0.0", 8, "ipv4"],
@@ -34,18 +36,23 @@ const blocked = ranges.reduce((list, [net, prefix, type]) => (list.addSubnet(net
 export const isPrivateAddress = (ip: string): boolean => {
   const bare = ip.replace(/^\[|\]$/g, "");
   const v = isIP(bare);
-  return v === 0 || blocked.check(bare, v === 6 ? "ipv6" : "ipv4");
+  return !v || blocked.check(bare, addressFamily(v));
 };
 
 const refused = (host: string) => Object.assign(new Error(`${host} is a private or internal address, so the app does not call it.`), { code: "ADDRESS_REFUSED" });
 
 type LookupCallback = (err: NodeJS.ErrnoException | null, address: string | LookupAddress[], family?: number) => void;
 
+const noneSafe = (list: readonly LookupAddress[]) => list.length === 0 || list.some((a) => isPrivateAddress(a.address));
+
+const isPrivateLiteral = (host: string) => isIP(host) !== 0 && isPrivateAddress(host);
+
 const guardedLookup = (hostname: string, options: { all?: boolean }, cb: LookupCallback) =>
   dnsLookup(hostname, { ...options, all: true }, (err, addresses) => {
     if (err) return cb(err, []);
     const list = addresses as LookupAddress[];
-    if (list.length === 0 || list.some((a) => isPrivateAddress(a.address))) return cb(refused(hostname), []);
+    const unsafe = noneSafe(list);
+    if (unsafe) return cb(refused(hostname), []);
     return options.all ? cb(null, list) : cb(null, list[0].address, list[0].family);
   });
 
@@ -54,10 +61,12 @@ export type PostResult = { status: number; ok: boolean };
 export const postJson = (raw: string, headers: Record<string, string>, body: string, timeoutMs: number, allowLocal = false): Promise<PostResult> =>
   new Promise((resolve, reject) => {
     const url = new URL(raw);
-    const local = allowLocal && url.protocol === "http:" && url.hostname === "localhost";
-    if (url.protocol !== "https:" && !local) return reject(new Error("Only https addresses are called."));
+    const local = isLocalStub(url, allowLocal);
+    const callable = isCallable(url, local);
+    if (!callable) return reject(new Error("Only https addresses are called."));
     const host = url.hostname.replace(/^\[|\]$/g, "");
-    if (!local && isIP(host) !== 0 && isPrivateAddress(host)) return reject(refused(host));
+    const forbidden = !local && isPrivateLiteral(host);
+    if (forbidden) return reject(refused(host));
     const send = local ? httpRequest : httpsRequest;
     const req = send(
       url,

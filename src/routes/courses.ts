@@ -1,14 +1,17 @@
+//purity:shell
 import type { Context, Hono } from "hono";
 import { sql } from "../db.js";
+import { defaultMinutes, directionOf, isMediaType, isUploadId, isVideoSize, kindOf, readCourseForm, readLessonForm, readQuestion as readQuestionForm } from "../forms.js";
 import { markdown } from "../markdown.js";
-import { moved, questionProblems, slugify, uniqueSlug, type Choice, type Kind } from "../model.js";
+import { moved, questionProblems, slugify, uniqueSlug } from "../model.js";
+import { text } from "../params.js";
 import * as store from "../store.js";
-import { editCourse, editHome, editLesson, type CourseRow } from "../views/editor.js";
-import { flash, idParam, intIn, navFor, notFound, render, text, who } from "../web.js";
+import { courseEditError, editCourse, editHome, editLesson, lessonEditError, type CourseRow } from "../views/editor.js";
+import { flash, idParam, navFor, notFound, render, who } from "../web.js";
 import { log, whiskApi } from "../whisk.js";
 
 export const courseRoutes = (app: Hono) => {
-  const direction = async (c: Context) => ((await c.req.parseBody()).dir === "up" ? "up" : "down");
+  const direction = async (c: Context) => directionOf((await c.req.parseBody()).dir);
 
   app.get("/edit", async (c) => {
     const rows = await sql<CourseRow[]>`
@@ -39,7 +42,7 @@ export const courseRoutes = (app: Hono) => {
   app.get("/edit/courses/:id", async (c) => {
     const course = await store.courseById(idParam(c));
     if (!course) return notFound(c, "course");
-    const error = c.req.query("err") === "slug" ? "That web address is taken by another course." : undefined;
+    const error = courseEditError(c.req.query("err"));
     return render(c, `Edit ${course.title}`, editCourse(course, await store.courseOutline(course.id), flash(c), error), { nav: "edit" });
   });
 
@@ -48,9 +51,11 @@ export const courseRoutes = (app: Hono) => {
     if (!course) return notFound(c, "course");
     const f = await c.req.parseBody();
     const slug = slugify(text(f.slug, 60), course.slug);
-    if ((await sql`select 1 from courses where slug = ${slug} and id <> ${course.id}`).length) return c.redirect(`/edit/courses/${course.id}?err=slug`);
-    await sql`update courses set title = ${text(f.title, 120) || course.title}, slug = ${slug}, summary = ${text(f.summary, 400)},
-      published = ${f.published === "1"}, access = ${f.access === "enrolled" ? "enrolled" : "open"}, updated_at = now() where id = ${course.id}`;
+    const clash = await sql`select 1 from courses where slug = ${slug} and id <> ${course.id}`;
+    if (clash.length) return c.redirect(`/edit/courses/${course.id}?err=slug`);
+    const next = readCourseForm(f, course);
+    await sql`update courses set title = ${next.title}, slug = ${slug}, summary = ${next.summary},
+      published = ${next.published}, access = ${next.access}, updated_at = now() where id = ${course.id}`;
     return c.redirect(`/edit/courses/${course.id}?ok=saved`);
   });
 
@@ -92,8 +97,6 @@ export const courseRoutes = (app: Hono) => {
     return c.redirect(`/edit/courses/${m.course_id}?ok=deleted`);
   });
 
-  const kinds: Kind[] = ["read", "video", "quiz", "assignment"];
-  const kindOf = (v: unknown, fallback: Kind): Kind => (kinds.includes(v as Kind) ? (v as Kind) : fallback);
   const takenLessonSlugs = async (courseId: number, except = 0) =>
     new Set([
       "complete",
@@ -109,7 +112,7 @@ export const courseRoutes = (app: Hono) => {
     const kind = kindOf(f.kind, "read");
     const slug = uniqueSlug(slugify(title, "lesson"), await takenLessonSlugs(m.course_id));
     const [{ id }] = await sql<{ id: number }[]>`insert into lessons (module_id, title, slug, kind, minutes, position)
-      values (${m.id}, ${title}, ${slug}, ${kind}, ${kind === "video" ? 8 : kind === "assignment" ? 30 : 5},
+      values (${m.id}, ${title}, ${slug}, ${kind}, ${defaultMinutes(kind)},
         (select coalesce(max(position), 0) + 1 from lessons where module_id = ${m.id})) returning id`;
     return c.redirect(`/edit/lessons/${id}?ok=created`);
   });
@@ -118,11 +121,7 @@ export const courseRoutes = (app: Hono) => {
     const l = await store.lessonById(idParam(c));
     if (!l) return notFound(c, "lesson");
     const [course, m, qs] = await Promise.all([store.courseById(l.course_id), store.moduleById(l.module_id), store.questions(l.id)]);
-    const errors: Record<string, string> = {
-      slug: "That web address is taken by another lesson in this course.",
-      question: "A question needs its text, at least two answers and exactly one marked correct.",
-    };
-    return render(c, `Edit ${l.title}`, editLesson(course!, m!, l, qs, flash(c), errors[c.req.query("err") ?? ""]), { nav: "edit" });
+    return render(c, `Edit ${l.title}`, editLesson(course!, m!, l, qs, flash(c), lessonEditError(c.req.query("err"))), { nav: "edit" });
   });
 
   app.post("/edit/lessons/:id", async (c) => {
@@ -130,10 +129,12 @@ export const courseRoutes = (app: Hono) => {
     if (!l) return notFound(c, "lesson");
     const f = await c.req.parseBody();
     const slug = slugify(text(f.slug, 60), l.slug);
-    if ((await takenLessonSlugs(l.course_id, l.id)).has(slug)) return c.redirect(`/edit/lessons/${l.id}?err=slug`);
-    await sql`update lessons set title = ${text(f.title, 120) || l.title}, slug = ${slug}, kind = ${kindOf(f.kind, l.kind)},
-      body = ${typeof f.body === "string" ? f.body.slice(0, 100_000) : l.body}, minutes = ${intIn(f.minutes, 0, 600, l.minutes)},
-      pass_mark = ${intIn(f.pass_mark, 0, 100, l.pass_mark)}, depth = ${f.depth === "1" ? 1 : 0}, optional = ${f.optional === "1"},
+    const clash = (await takenLessonSlugs(l.course_id, l.id)).has(slug);
+    if (clash) return c.redirect(`/edit/lessons/${l.id}?err=slug`);
+    const next = readLessonForm(f, l);
+    await sql`update lessons set title = ${next.title}, slug = ${slug}, kind = ${next.kind},
+      body = ${next.body}, minutes = ${next.minutes},
+      pass_mark = ${next.pass_mark}, depth = ${next.depth}, optional = ${next.optional},
       updated_at = now() where id = ${l.id}`;
     return c.redirect(`/edit/lessons/${l.id}?ok=saved`);
   });
@@ -158,9 +159,11 @@ export const courseRoutes = (app: Hono) => {
     if (!l) return c.json({ error: "That lesson no longer exists." }, 404);
     const b = (await c.req.json().catch(() => ({}))) as { filename?: string; content_type?: string; size?: number };
     const type = text(b.content_type, 100);
-    if (!/^(video|audio)\//.test(type)) return c.json({ error: "Choose a video or audio file." }, 400);
+    const media = isMediaType(type);
+    if (!media) return c.json({ error: "Choose a video or audio file." }, 400);
     const size = Number(b.size);
-    if (!Number.isFinite(size) || size <= 0 || size > 5 * 1024 ** 3) return c.json({ error: "The file must be smaller than 5 GB." }, 400);
+    const fits = isVideoSize(size);
+    if (!fits) return c.json({ error: "The file must be smaller than 5 GB." }, 400);
     try {
       const up = await whiskApi<{ id: string; url: string; fields: Record<string, string> }>("/uploads", {
         filename: text(b.filename, 200) || "video",
@@ -180,24 +183,20 @@ export const courseRoutes = (app: Hono) => {
     if (!l) return c.json({ error: "That lesson no longer exists." }, 404);
     const b = (await c.req.json().catch(() => ({}))) as { upload_id?: string };
     const uploadId = text(b.upload_id, 80);
-    if (!/^[A-Za-z0-9_-]{6,80}$/.test(uploadId)) return c.json({ error: "That upload id is not valid." }, 400);
+    const known = isUploadId(uploadId);
+    if (!known) return c.json({ error: "That upload id is not valid." }, 400);
     await sql`update lessons set video_upload_id = ${uploadId}, updated_at = now() where id = ${l.id}`;
     return c.json({ ok: true });
   });
 
-  const readQuestion = async (c: Context) => {
-    const f = await c.req.parseBody({ all: true });
-    const boxes = Array.isArray(f.choice) ? f.choice : [f.choice];
-    const correct = Number(f.correct);
-    const choices: Choice[] = boxes.map((t, i) => ({ text: text(t, 300), correct: i === correct })).filter((ch) => ch.text);
-    return { prompt: text(f.prompt, 1000), choices, explanation: text(f.explanation, 1500) };
-  };
+  const readQuestion = async (c: Context) => readQuestionForm(await c.req.parseBody({ all: true }));
 
   app.post("/edit/lessons/:id/questions", async (c) => {
     const l = await store.lessonById(idParam(c));
     if (!l) return notFound(c, "lesson");
     const q = await readQuestion(c);
-    if (questionProblems(q.prompt, q.choices).length) return c.redirect(`/edit/lessons/${l.id}?err=question`);
+    const problems = questionProblems(q.prompt, q.choices);
+    if (problems.length) return c.redirect(`/edit/lessons/${l.id}?err=question`);
     await sql`insert into questions (lesson_id, prompt, choices, explanation, position)
       values (${l.id}, ${q.prompt}, ${sql.json(q.choices)}, ${q.explanation}, (select coalesce(max(position), 0) + 1 from questions where lesson_id = ${l.id}))`;
     return c.redirect(`/edit/lessons/${l.id}?ok=added`);
@@ -209,7 +208,8 @@ export const courseRoutes = (app: Hono) => {
     const lessonId = await questionLesson(idParam(c));
     if (!lessonId) return notFound(c, "question");
     const q = await readQuestion(c);
-    if (questionProblems(q.prompt, q.choices).length) return c.redirect(`/edit/lessons/${lessonId}?err=question`);
+    const problems = questionProblems(q.prompt, q.choices);
+    if (problems.length) return c.redirect(`/edit/lessons/${lessonId}?err=question`);
     await sql`update questions set prompt = ${q.prompt}, choices = ${sql.json(q.choices)}, explanation = ${q.explanation} where id = ${idParam(c)}`;
     return c.redirect(`/edit/lessons/${lessonId}?ok=saved`);
   });

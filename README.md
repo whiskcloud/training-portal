@@ -120,6 +120,9 @@ Markdown preview, copy buttons and the confetti.
 
 ```
 src/model.ts         pure decisions: progress, grading, access, due dates, invites, signatures
+src/learning.ts      what a learner sees and may do: pure
+src/forms.ts         what a form or an upload said: pure
+src/api-shapes.ts    the API's body checks and JSON shapes: pure
 src/store.ts         one small query per function
 src/people.ts        invite, enroll, remove, finish, mark: shared by the pages and the API
 src/events.ts        emails and webhooks, written down first, then sent by the queue
@@ -128,10 +131,13 @@ src/api.ts           /api/v1
 src/routes/          learner pages, course editor, people, settings
 src/views/           layout, pages and staff screens, styles, icons, browser script
 src/certificate.ts   the PDF certificate
-src/demo.ts          the live demo, on only with DEMO=1
+src/demo.ts          the live demo, on only with DEMO=1; its rules are in src/demo-rules.ts
 demo/                the demo's manifest, its reset graph and npm run deploy:demo
 migrations/          plain SQL, run in order by src/migrate.ts before each release
 ```
+
+Pure functions decide and thin shells act. A file that starts `//purity:shell` reads the clock,
+the environment, the database or the network; every other file is given what it needs.
 
 Whisk provides sign-in (`X-Whisk-*` headers), the database, uploads and video conversion
 (`storage: true`), email (`email: true`), the queue and schedules (`functions`), and customer
@@ -161,8 +167,8 @@ WHISK_DEMO_APP=examples/training npm run deploy:demo
 
 This copies the app to a temporary folder, uses `demo/whisk.yaml` there as `whisk.yaml`, and
 deploys it, so this folder's manifest never changes. A copy that does not want a demo can delete
-`src/demo.ts`, `demo/`, the two lines in `src/index.ts` that mention it and the `deploy:demo`
-script.
+`src/demo.ts`, `src/demo-rules.ts`, `src/views/demo.ts`, `test/demo.test.ts`, `demo/`, the two lines
+in `src/index.ts` that mention it and the `deploy:demo` script.
 
 ## Run it locally
 

@@ -1,6 +1,23 @@
+//purity:shell
 import { Hono, type Context } from "hono";
+import {
+  certificateJson,
+  courseKey,
+  groupJson,
+  isReadOnlyViolation,
+  learnerCourseJson,
+  learnerJson,
+  progressJson,
+  readDue,
+  readLearnerPatch,
+  readNewLearner,
+  readSince,
+  statusChange,
+  unmatched,
+} from "./api-shapes.js";
 import { courseRef } from "./events.js";
-import { courseMinutes, flatLessons, isDay, isEmail, keyFrom, type Course } from "./model.js";
+import { courseMinutes, flatLessons, keyFrom, type Course } from "./model.js";
+import { createdStatus, inviteFailure } from "./people-rules.js";
 import { enrolPerson, invitePeople, setStatus, unenrolPerson } from "./people.js";
 import * as store from "./store.js";
 import { currentMode } from "./whisk.js";
@@ -14,7 +31,8 @@ api.use("*", async (c, next) => {
   const raw = keyFrom((n) => c.req.header(n), c.req.query("token"));
   const key = raw ? await store.keyFor(raw) : undefined;
   if (!key) return fail(c, 401, "API_KEY_INVALID", "No valid API key was sent.", "Send Authorization: Bearer <key> (or X-Api-Key, Basic auth with the key as the user name, or ?token=). An admin makes keys in Edit > Settings > API and webhooks.");
-  if (c.req.method !== "GET" && key.scope !== "write")
+  const readOnly = isReadOnlyViolation(c.req.method, key.scope);
+  if (readOnly)
     return fail(c, 403, "API_KEY_READ_ONLY", "This key can only read.", "Make a key with write access in Edit > Settings > API and webhooks.");
   c.set("key", key);
   await next();
@@ -22,19 +40,11 @@ api.use("*", async (c, next) => {
 
 const actor = (c: Context<Env>) => `API key "${c.get("key").label}"`;
 
-const learnerJson = (l: store.LearnerRow) => ({
-  id: l.user_id,
-  email: l.email,
-  name: l.name,
-  status: l.status,
-  group: l.group_name,
-  invited_at: l.invited_at,
-  last_seen: l.status === "invited" ? null : l.last_seen,
-});
-
 const courseFrom = async (v: unknown): Promise<Course | undefined> => {
-  if (typeof v === "number" || (typeof v === "string" && /^\d+$/.test(v))) return store.courseById(Number(v));
-  return typeof v === "string" ? store.courseBySlug(v, true) : undefined;
+  const key = courseKey(v);
+  if (!key) return undefined;
+  const numbered = "id" in key;
+  return numbered ? store.courseById(key.id) : store.courseBySlug(key.slug, true);
 };
 
 const body = async (c: Context) => (await c.req.json().catch(() => undefined)) as Record<string, unknown> | undefined;
@@ -85,55 +95,40 @@ api.post("/learners", async (c) => {
   const off = currentMode().refuse("POST", "/customers");
   if (off) return c.json({ error: off }, 403);
   const b = await body(c);
-  const email = typeof b?.email === "string" ? b.email.trim().toLowerCase() : "";
-  if (!isEmail(email)) return fail(c, 400, "EMAIL_INVALID", "email is missing or not an email address.", 'Send {"email": "person@example.com"}.');
-  const due = typeof b?.due_on === "string" && b.due_on ? b.due_on : null;
-  if (due && !isDay(due)) return fail(c, 400, "DUE_INVALID", "due_on is not a date.", "Send due_on as YYYY-MM-DD.");
-  const wanted = Array.isArray(b?.courses) ? b.courses : [];
+  const read = readNewLearner(b);
+  if (!read.ok) return fail(c, 400, read.problem.code, read.problem.message, read.problem.fix);
+  const { invite, due, wanted } = read.value;
   const courses = await Promise.all(wanted.map(courseFrom));
-  const missing = wanted.filter((_, i) => !courses[i]);
+  const missing = unmatched(wanted, courses);
   if (missing.length) return fail(c, 404, "COURSE_NOT_FOUND", `No course matches ${missing.join(", ")}.`, "GET /api/v1/courses lists each course's id and slug.");
-  const [r] = await invitePeople(
-    [{ email, name: typeof b?.name === "string" ? b.name.trim().slice(0, 120) : "", group: typeof b?.group === "string" ? b.group.trim().slice(0, 80) : "" }],
-    { courses: courses as Course[], due, groupId: null, sendEmail: b?.send_email !== false, actor: actor(c) },
-  );
-  if (r.outcome === "failed") return fail(c, 502, "INVITE_FAILED", r.error ?? "Whisk could not add them.", "Try again in a minute.");
+  const [r] = await invitePeople([invite], { courses: courses as Course[], due, groupId: null, sendEmail: b?.send_email !== false, actor: actor(c) });
+  const failure = inviteFailure(r);
+  if (failure) return fail(c, 502, "INVITE_FAILED", failure.message, "Try again in a minute.");
   const l = (await store.learner(r.user_id!))!;
-  return c.json({ learner: learnerJson(l), invite_url: r.link, emailed: r.emailed, created: r.outcome === "added" }, r.outcome === "added" ? 201 : 200);
+  const status = createdStatus(r);
+  const created = r.outcome === "added";
+  return c.json({ learner: learnerJson(l), invite_url: r.link, emailed: r.emailed, created }, status);
 });
 
 api.get("/learners/:id", async (c) => {
   const l = await store.learner(c.req.param("id"));
   if (!l) return fail(c, 404, "LEARNER_NOT_FOUND", "No learner has that id.", "GET /api/v1/learners?email= finds a learner's id.");
   const courses = await store.learnerCourses(l.user_id);
-  return c.json({
-    learner: learnerJson(l),
-    courses: courses.map((x) => ({
-      id: x.course_id,
-      slug: x.slug,
-      title: x.title,
-      enrolled: x.enrolled,
-      due_on: x.due_on ? new Date(x.due_on).toISOString().slice(0, 10) : null,
-      lessons_done: x.done,
-      lessons_required: x.required,
-      completed: !!x.certificate,
-      certificate: x.certificate,
-    })),
-  });
+  return c.json({ learner: learnerJson(l), courses: courses.map(learnerCourseJson) });
 });
 
 api.patch("/learners/:id", async (c) => {
   const l = await store.learner(c.req.param("id"));
   if (!l) return fail(c, 404, "LEARNER_NOT_FOUND", "No learner has that id.", "GET /api/v1/learners?email= finds a learner's id.");
-  const b = (await body(c)) ?? {};
-  if (b.status !== undefined && b.status !== "active" && b.status !== "removed")
-    return fail(c, 400, "STATUS_INVALID", "status must be active or removed.", 'Send {"status": "removed"} to take away access.');
-  if (b.group !== undefined && b.group !== null && typeof b.group !== "string") return fail(c, 400, "GROUP_INVALID", "group must be a name or null.", 'Send {"group": "Retail"}.');
-  if (b.status && b.status !== l.status) await setStatus(l.user_id, b.status as "active" | "removed", actor(c));
-  if (b.group !== undefined) {
-    const groupId = typeof b.group === "string" && b.group.trim() ? await store.groupByName(b.group.trim().slice(0, 80)) : null;
+  const read = readLearnerPatch((await body(c)) ?? {});
+  if (!read.ok) return fail(c, 400, read.problem.code, read.problem.message, read.problem.fix);
+  const { group } = read.value;
+  const status = statusChange(read.value.status, l.status);
+  if (status) await setStatus(l.user_id, status, actor(c));
+  if (group) {
+    const groupId = group.name ? await store.groupByName(group.name) : null;
     await store.setLearnerGroup(l.user_id, groupId);
-    await store.audit(actor(c), "Changed group", l.user_id, { group: typeof b.group === "string" ? b.group : "none" });
+    await store.audit(actor(c), "Changed group", l.user_id, { group: group.shown });
   }
   return c.json({ learner: learnerJson((await store.learner(l.user_id))!) });
 });
@@ -144,8 +139,9 @@ api.post("/learners/:id/courses", async (c) => {
   const b = (await body(c)) ?? {};
   const course = await courseFrom(b.course);
   if (!course) return fail(c, 404, "COURSE_NOT_FOUND", "No course matches that id or slug.", "GET /api/v1/courses lists each course's id and slug.");
-  const due = typeof b.due_on === "string" && b.due_on ? b.due_on : null;
-  if (due && !isDay(due)) return fail(c, 400, "DUE_INVALID", "due_on is not a date.", "Send due_on as YYYY-MM-DD.");
+  const read = readDue(b);
+  if (!read.ok) return fail(c, 400, read.problem.code, read.problem.message, read.problem.fix);
+  const due = read.value;
   await enrolPerson(l.user_id, course, due, actor(c), b.send_email !== false);
   return c.json({ enrolled: { learner: l.user_id, course: courseRef(course), due_on: due } }, 201);
 });
@@ -158,50 +154,15 @@ api.delete("/learners/:id/courses/:course", async (c) => {
   return c.body(null, 204);
 });
 
-api.get("/groups", async (c) =>
-  c.json({
-    groups: (await store.groups()).map((g) => ({
-      id: g.id,
-      name: g.name,
-      members: g.members,
-      courses: g.courses.map((x) => ({ id: x.course_id, title: x.title, due_on: x.due_on })),
-    })),
-  }),
-);
+api.get("/groups", async (c) => c.json({ groups: (await store.groups()).map(groupJson) }));
 
 api.get("/certificates", async (c) => {
-  const since = c.req.query("since");
-  const d = since ? new Date(since) : undefined;
-  if (d && Number.isNaN(d.getTime())) return fail(c, 400, "SINCE_INVALID", "since is not a date.", "Send since as an ISO date, like 2026-01-31.");
-  const base = new URL(c.req.url).origin;
-  return c.json({
-    certificates: (await store.allCertificates(d)).map((x) => ({
-      code: x.code,
-      url: `${process.env.WHISK_PUBLIC_URL ?? base}/verify/${x.code}`,
-      learner: { id: x.user_id, email: x.email, name: x.learner_name },
-      course: { id: x.course_id, slug: x.course_slug ?? null, title: x.course_title },
-      issued_at: x.issued_at,
-    })),
-  });
+  const since = readSince(c.req.query("since"));
+  if (!since.ok) return fail(c, 400, since.problem.code, since.problem.message, since.problem.fix);
+  const base = process.env.WHISK_PUBLIC_URL ?? new URL(c.req.url).origin;
+  return c.json({ certificates: (await store.allCertificates(since.value)).map((x) => certificateJson(x, base)) });
 });
 
-api.get("/progress", async (c) =>
-  c.json({
-    progress: (await store.progressExport()).map((r) => ({
-      email: r.email,
-      name: r.name,
-      group: r.group_name,
-      status: r.status,
-      course: r.course,
-      enrolled: r.enrolled,
-      due_on: r.due_on,
-      lessons_done: r.done,
-      lessons_required: r.required,
-      completed_at: r.completed_at,
-      certificate: r.certificate,
-      last_seen: r.last_seen,
-    })),
-  }),
-);
+api.get("/progress", async (c) => c.json({ progress: (await store.progressExport()).map(progressJson) }));
 
 api.notFound((c) => fail(c, 404, "NOT_FOUND", "There is no such API endpoint.", "GET /api/v1 lists the endpoints."));

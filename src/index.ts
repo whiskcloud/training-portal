@@ -1,3 +1,4 @@
+//purity:shell
 import { serve as nodeServe } from "@hono/node-server";
 import { Hono, type Context } from "hono";
 import { serve as inngestServe } from "inngest/hono";
@@ -12,6 +13,8 @@ import { peopleRoutes } from "./routes/people.js";
 import { settingsRoutes } from "./routes/settings.js";
 import { js } from "./views/scripts.js";
 import { css } from "./views/styles.js";
+import { isApiPath, safeName, safeRef } from "./params.js";
+import { crashPage } from "./views/layout.js";
 import { message } from "./views/pages.js";
 import { notFound, render, who } from "./web.js";
 import { canEdit, devStub, env, inngest, log } from "./whisk.js";
@@ -73,18 +76,20 @@ app.on(["GET", "POST", "PUT"], "/.whisk/inngest", (c) => inngestHandler(c));
 
 app.route("/api/v1", api);
 
-if (devStub()) {
+const dev = devStub();
+if (dev) {
   const dir = "/tmp/training-dev-storage";
   await mkdir(dir, { recursive: true });
   app.post("/.dev/storage/:id", async (c) => {
     const form = await c.req.parseBody();
     const file = form.file;
-    if (!(file instanceof File)) return c.text("no file", 400);
-    await writeFile(`${dir}/${c.req.param("id").replace(/[^A-Za-z0-9_-]/g, "")}`, new Uint8Array(await file.arrayBuffer()));
+    const uploaded = file instanceof File;
+    if (!uploaded) return c.text("no file", 400);
+    await writeFile(`${dir}/${safeName(c.req.param("id"))}`, new Uint8Array(await file.arrayBuffer()));
     return c.body(null, 204);
   });
   app.get("/.dev/storage/:id", async (c) => {
-    const data = await readFile(`${dir}/${c.req.param("id").replace(/[^A-Za-z0-9_-]/g, "")}`).catch(() => undefined);
+    const data = await readFile(`${dir}/${safeName(c.req.param("id"))}`).catch(() => undefined);
     return data ? c.body(new Uint8Array(data), 200, { "content-type": "application/octet-stream" }) : c.notFound();
   });
 }
@@ -92,7 +97,8 @@ if (devStub()) {
 learnRoutes(app);
 
 const editorsOnly = async (c: Context, next: () => Promise<void>) => {
-  if (!canEdit(who(c)))
+  const mayEdit = canEdit(who(c));
+  if (!mayEdit)
     return render(c, "Not allowed", message("This part is for trainers", "Ask an owner of this business to add you to its trainers group."), { status: 403 });
   await next();
 };
@@ -102,19 +108,18 @@ courseRoutes(app);
 peopleRoutes(app);
 settingsRoutes(app);
 
-app.notFound((c) =>
-  c.req.path.startsWith("/api/") ? c.json({ error: { code: "NOT_FOUND", message: "There is no such API endpoint.", fix: "GET /api/v1 lists the endpoints." } }, 404) : notFound(c),
-);
+app.notFound((c) => {
+  const asApi = isApiPath(c.req.path);
+  return asApi ? c.json({ error: { code: "NOT_FOUND", message: "There is no such API endpoint.", fix: "GET /api/v1 lists the endpoints." } }, 404) : notFound(c);
+});
 
 app.onError(async (err, c) => {
   log.error({ request_id: who(c).requestId, err: err.message, stack: err.stack }, "unhandled error");
   if (process.env.SENTRY_DSN) (await import("@sentry/node")).captureException(err);
-  const ref = who(c).requestId.replace(/[^A-Za-z0-9_-]/g, "") || "none";
-  if (c.req.path.startsWith("/api/")) return c.json({ error: { code: "INTERNAL", message: "Something went wrong.", fix: `Try again. If it keeps happening, quote ${ref}.` } }, 500);
-  return c.html(
-    `<!doctype html><title>Something went wrong</title><body style="font-family:system-ui;max-width:36rem;margin:4rem auto;padding:0 1rem"><h1>Something went wrong</h1><p>Try again in a moment. If it keeps happening, quote this reference: ${ref}.</p><p><a href="/">Back to the courses</a></p></body>`,
-    500,
-  );
+  const ref = safeRef(who(c).requestId);
+  const asApi = isApiPath(c.req.path);
+  if (asApi) return c.json({ error: { code: "INTERNAL", message: "Something went wrong.", fix: `Try again. If it keeps happening, quote ${ref}.` } }, 500);
+  return c.html(crashPage(ref), 500);
 });
 
 const server = nodeServe({ fetch: app.fetch, port: Number(env("PORT", "8080")), hostname: "0.0.0.0" }, (info) => log.info({ port: info.port }, "listening"));

@@ -1,6 +1,6 @@
 import { html, raw } from "hono/html";
 import { markdown } from "../markdown.js";
-import { courseMinutes, duration, flatLessons, maxFiles, plural, type Course, type Graded, type Lesson, type ModuleOutline, type Progress, type Question } from "../model.js";
+import { courseMinutes, courseworkState, duration, flatLessons, maxFiles, plural, type Course, type Graded, type Lesson, type ModuleOutline, type Progress, type Question } from "../model.js";
 import type { Attempt, Certificate, Settings, Submission } from "../store.js";
 import { dueBadge, fileList, markBadge } from "./people.js";
 import { icon, kindIcon, kindLabel } from "./icons.js";
@@ -31,7 +31,7 @@ export const thread = (courseSlug: string, lessons: Lesson[], done: ReadonlySet<
 
 export type CourseCard = Course & { lessons: number; minutes: number; progress?: Progress; enrolled: boolean; due: Date | null };
 
-export const home = (s: Settings, cards: CourseCard[], editor: boolean) => html`
+export const home = (s: Settings, cards: CourseCard[], editor: boolean, today: Date) => html`
 <div class="wrap">
   <section class="hero">
     <h1>${s.portal_name}</h1>
@@ -45,7 +45,7 @@ export const home = (s: Settings, cards: CourseCard[], editor: boolean) => html`
       </div>`
     : html`<div class="course-grid">
         ${cards.map((c) => html`<a class="course-card" href="/courses/${c.slug}">
-          <div class="row">${c.published ? "" : html`<span class="badge">Draft</span>`}${c.progress?.complete ? html`<span class="badge good">${icon.check} Done</span>` : c.enrolled ? html`<span class="badge accent">Assigned to you</span>` : ""}${dueBadge(c.due, !!c.progress?.complete)}</div>
+          <div class="row">${c.published ? "" : html`<span class="badge">Draft</span>`}${c.progress?.complete ? html`<span class="badge good">${icon.check} Done</span>` : c.enrolled ? html`<span class="badge accent">Assigned to you</span>` : ""}${dueBadge(c.due, !!c.progress?.complete, today)}</div>
           <h2>${c.title}</h2>
           <p>${c.summary}</p>
           <div class="meta"><span>${icon.read} ${plural(c.lessons, "lesson")}</span><span>${icon.clock} ${duration(c.minutes)}</span></div>
@@ -62,7 +62,7 @@ const lockText: Record<Exclude<CourseAccess, "ok">, string> = {
   removed: "Your access to this portal has been removed.",
 };
 
-export const coursePage = (c: Course, o: ModuleOutline[], done: ReadonlySet<number>, p: Progress, signedIn: boolean, editor: boolean, access: CourseAccess = "ok", due: Date | null = null) => {
+export const coursePage = (c: Course, o: ModuleOutline[], done: ReadonlySet<number>, p: Progress, signedIn: boolean, editor: boolean, access: CourseAccess, due: Date | null, today: Date) => {
   const all = flatLessons(o);
   const ctaLesson = p.next ?? all[0];
   const badge = ctaLesson ? { lesson: ctaLesson.id, text: p.started ? "Up next" : "Start here" } : undefined;
@@ -70,7 +70,7 @@ export const coursePage = (c: Course, o: ModuleOutline[], done: ReadonlySet<numb
 <div class="wrap">
   <section class="course-hero">
     <div>
-      <div class="row" style="margin-bottom:12px">${c.published ? "" : html`<span class="badge">Draft: only staff can see this</span>`}${c.access === "enrolled" ? html`<span class="badge">${icon.lock} Invite only</span>` : ""}${dueBadge(due, p.complete)}</div>
+      <div class="row" style="margin-bottom:12px">${c.published ? "" : html`<span class="badge">Draft: only staff can see this</span>`}${c.access === "enrolled" ? html`<span class="badge">${icon.lock} Invite only</span>` : ""}${dueBadge(due, p.complete, today)}</div>
       <h1>${c.title}</h1>
       <p class="lead">${c.summary}</p>
       <div class="meta"><span>${icon.read} ${plural(o.length, "module")} · ${plural(all.length, "lesson")}${all.length > p.required ? ` (${all.length - p.required} optional)` : ""}</span><span>${icon.clock} ${duration(courseMinutes(o))}</span></div>
@@ -263,7 +263,7 @@ export const completePage = (c: Course, cert: Certificate) => html`
 
 export type MyCourse = { title: string; slug: string; done: number; required: number; certificate: string | null; next?: string; enrolled: boolean; due_on: Date | null };
 
-export const mePage = (name: string, mine: MyCourse[], certs: Certificate[]) => html`
+export const mePage = (name: string, mine: MyCourse[], certs: Certificate[], today: Date) => html`
 <div class="wrap" style="padding-bottom:80px">
   <section class="page-head"><h1>My learning</h1><p class="muted">${name}</p></section>
   ${mine.length === 0
@@ -272,7 +272,7 @@ export const mePage = (name: string, mine: MyCourse[], certs: Certificate[]) => 
       ${mine.map((m) => {
         const pct = m.required ? Math.round((m.done / m.required) * 100) : 0;
         return html`<a class="course-card" href="${m.next ?? `/courses/${m.slug}`}">
-          <div class="row">${m.certificate ? html`<span class="badge good">${icon.check} Done</span>` : m.done ? html`<span class="badge">In progress</span>` : html`<span class="badge accent">Not started</span>`}${dueBadge(m.due_on, !!m.certificate)}</div>
+          <div class="row">${m.certificate ? html`<span class="badge good">${icon.check} Done</span>` : m.done ? html`<span class="badge">In progress</span>` : html`<span class="badge accent">Not started</span>`}${dueBadge(m.due_on, !!m.certificate, today)}</div>
           <h2>${m.title}</h2>
           <div>${bar(pct)}<div class="small muted" style="margin-top:6px">${m.done} of ${m.required} lessons</div></div>
           <span class="row small" style="font-weight:650">${m.certificate ? "Review the course" : m.done ? "Continue" : "Start"} ${icon.right}</span>
@@ -353,3 +353,20 @@ export const courseworkPanel = (p: { uploadUrl: string; submitUrl: string; subs:
   ${p.editor ? html`<p class="small muted">Staff see this as a learner would. Handed-in work goes to <a href="/edit/marking">To mark</a>.</p>` : ""}
 </section>`;
 };
+
+export const quizPanel = (course: string, lesson: Lesson, questions: Question[], last: Attempt | undefined) =>
+  last && questions.length
+    ? quizResult(`${lessonHref(course, lesson)}?retry=1#quiz`, questions, attemptGraded(last, questions), lesson.pass_mark, last.created_at)
+    : quizForm(`/learn/${course}/${lesson.slug}/quiz`, questions, lesson.pass_mark);
+
+const courseworkErrors: Record<string, string> = { files: "Add at least one file, up to 10, each under 200 MB.", wait: "Your last work is still waiting to be marked." };
+
+export const lessonCoursework = (course: string, lesson: Lesson, subs: Submission[], editor: boolean, err: string) =>
+  courseworkPanel({
+    uploadUrl: `/learn/${course}/${lesson.slug}/upload`,
+    submitUrl: `/learn/${course}/${lesson.slug}/submit`,
+    subs,
+    canSubmit: courseworkState(subs).canSubmit,
+    editor,
+    error: courseworkErrors[err],
+  });

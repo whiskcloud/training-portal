@@ -108,7 +108,7 @@ export const editCourse = (c: Course, o: ModuleOutline[], flash?: string, error?
 </div>`;
 
 const questionForm = (action: string, q: Partial<Question>, label: string) => {
-  const choices = [...(q.choices ?? []), ...Array(6).fill({ text: "", correct: false })].slice(0, Math.max(4, (q.choices?.length ?? 0) + 1)).slice(0, 6);
+  const choices = [...(q.choices ?? []), ...Array.from({ length: 6 }, () => ({ text: "", correct: false }))].slice(0, Math.max(4, (q.choices?.length ?? 0) + 1)).slice(0, 6);
   return html`<form method="post" action="${action}">
     <div class="field"><label>Question</label><textarea name="prompt" style="min-height:70px" required maxlength="1000">${q.prompt ?? ""}</textarea></div>
     <div class="label" style="margin-bottom:8px">Answers <span class="muted small">(pick the correct one; leave spare boxes empty)</span></div>
@@ -186,3 +186,10 @@ export const editLesson = (c: Course, m: Module, l: Lesson, qs: Question[], flas
   </div>
 </div>`;
 
+export const courseEditError = (err: string | undefined) => (err === "slug" ? "That web address is taken by another course." : undefined);
+
+const lessonEditErrors: Record<string, string> = {
+  slug: "That web address is taken by another lesson in this course.",
+  question: "A question needs its text, at least two answers and exactly one marked correct.",
+};
+export const lessonEditError = (err: string | undefined) => lessonEditErrors[err ?? ""];

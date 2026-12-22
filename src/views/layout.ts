@@ -2,7 +2,7 @@ import { html, raw } from "hono/html";
 import type { HtmlEscapedString } from "hono/utils/html";
 import { isColor } from "../model.js";
 import type { Settings } from "../store.js";
-import { canEdit, currentMode, type Identity } from "../whisk.js";
+import { canEdit, type Identity } from "../identity.js";
 import { icon } from "./icons.js";
 
 export type Html = HtmlEscapedString | Promise<HtmlEscapedString>;
@@ -14,15 +14,16 @@ export type Page = {
   nav?: "courses" | "me" | "edit";
   body: Html;
   here?: string;
+  challenge: boolean;
 };
 
 const current = (on: boolean) => (on ? raw(' aria-current="page"') : "");
 
-export const layout = ({ s, id, title, nav, body, here = "/" }: Page) => {
+export const layout = ({ s, id, title, nav, body, challenge, here = "/" }: Page) => {
   const signedIn = id.audience === "team" || id.audience === "customer";
   const accent = isColor(s.accent) ? s.accent : "#e85d2a";
   return html`<!doctype html>
-<html lang="en"${currentMode().challengeForms ? raw(" data-challenge") : ""}>
+<html lang="en"${challenge ? raw(" data-challenge") : ""}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -59,3 +60,6 @@ ${id.guest
 };
 
 export const notice = (kind: "good" | "error" | "", text?: string) => (text ? html`<div class="notice ${kind}" role="status">${text}</div>` : "");
+
+export const crashPage = (ref: string) =>
+  `<!doctype html><title>Something went wrong</title><body style="font-family:system-ui;max-width:36rem;margin:4rem auto;padding:0 1rem"><h1>Something went wrong</h1><p>Try again in a moment. If it keeps happening, quote this reference: ${ref}.</p><p><a href="/">Back to the courses</a></p></body>`;

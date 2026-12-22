@@ -1,6 +1,7 @@
+//purity:shell
 import { NodeCompiler } from "@myriaddreamin/typst-ts-node-compiler";
 import { readFile } from "node:fs/promises";
-import { isColor } from "./model.js";
+import { certificateInputs, type CertificateFacts } from "./certificate-inputs.js";
 
 const template = String.raw`
 #let i = sys.inputs
@@ -57,17 +58,9 @@ const getCompiler = async () => {
   return compiler;
 };
 
-export const certificatePdf = async (p: { portal: string; accent: string; name: string; course: string; issued: Date; url: string }): Promise<Buffer> => {
+export const certificatePdf = async (p: CertificateFacts): Promise<Buffer> => {
   const c = await getCompiler();
-  const inputs = {
-    portal: p.portal,
-    accent: isColor(p.accent) ? p.accent : "#e85d2a",
-    name: p.name,
-    course: p.course,
-    issued: new Date(p.issued).toLocaleDateString("en-US", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }),
-    url: p.url,
-    urlText: p.url.replace(/^https?:\/\//, ""),
-  };
+  const inputs = certificateInputs(p);
   try {
     return c.pdf({ mainFileContent: template, inputs });
   } finally {

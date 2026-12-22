@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import type { ProgressExport } from "./store.js";
 
 export type Kind = "read" | "video" | "quiz" | "assignment";
 export type Access = "open" | "enrolled";
@@ -27,10 +28,10 @@ export type ModuleOutline = Module & { number: number; lessons: Lesson[] };
 const byPosition = <T extends { position: number; id: number }>(a: T, b: T) => a.position - b.position || a.id - b.id;
 
 export const outline = (modules: Module[], lessons: Lesson[]): ModuleOutline[] =>
-  [...modules].sort(byPosition).map((m, i) => ({
+  modules.toSorted(byPosition).map((m, i) => ({
     ...m,
     number: i + 1,
-    lessons: lessons.filter((l) => l.module_id === m.id).sort(byPosition),
+    lessons: lessons.filter((l) => l.module_id === m.id).toSorted(byPosition),
   }));
 
 export const flatLessons = (o: ModuleOutline[]): Lesson[] => o.flatMap((m) => m.lessons);
@@ -102,22 +103,20 @@ export const slugify = (s: string, fallback = "item") =>
     .replace(/-+$/g, "") || fallback;
 
 export const uniqueSlug = (base: string, taken: ReadonlySet<string>): string => {
-  if (!taken.has(base)) return base;
-  let n = 2;
-  while (taken.has(`${base}-${n}`)) n++;
-  return `${base}-${n}`;
+  const numbered = (n: number): string => (taken.has(`${base}-${n}`) ? numbered(n + 1) : `${base}-${n}`);
+  return taken.has(base) ? numbered(2) : base;
 };
 
 export const moved = (ids: number[], id: number, dir: "up" | "down"): number[] => {
   const i = ids.indexOf(id);
   const j = dir === "up" ? i - 1 : i + 1;
   if (i < 0 || j < 0 || j >= ids.length) return ids;
-  const out = [...ids];
-  [out[i], out[j]] = [out[j], out[i]];
-  return out;
+  return ids.map((x, k) => (k === i ? ids[j] : k === j ? ids[i] : x));
 };
 
 export const isColor = (s: string) => /^#[0-9a-f]{6}$/i.test(s);
+
+export const accentOr = (s: string) => (isColor(s) ? s : "#e85d2a");
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -161,12 +160,11 @@ export const parseInvites = (text: string): { rows: InviteRow[]; problems: Invit
       const [email = "", name = "", group = ""] = l.text.split(/\t|,|;/).map((c) => c.trim().replace(/^"|"$/g, ""));
       return { ...l, email: email.toLowerCase(), name, group };
     });
-  const seen = new Set<string>();
+  const firstLine = new Map(parsed.toReversed().map((p) => [p.email, p.line]));
   return parsed.reduce(
     (acc, p) => {
       if (!emailOk(p.email)) return { ...acc, problems: [...acc.problems, { line: p.line, text: p.text, why: "Not an email address." }] };
-      if (seen.has(p.email)) return { ...acc, problems: [...acc.problems, { line: p.line, text: p.text, why: "Already on an earlier line." }] };
-      seen.add(p.email);
+      if (firstLine.get(p.email) !== p.line) return { ...acc, problems: [...acc.problems, { line: p.line, text: p.text, why: "Already on an earlier line." }] };
       return { ...acc, rows: [...acc.rows, { email: p.email, name: p.name.slice(0, 120), group: p.group.slice(0, 80) }] };
     },
     { rows: [] as InviteRow[], problems: [] as InviteProblem[] },
@@ -250,3 +248,16 @@ export const fileProblems = (files: { size: number }[]) => [
 
 export const bytes = (n: number) =>
   n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${Math.round(n / 1024)} KB` : n < 1024 ** 3 ? `${(n / 1024 ** 2).toFixed(1)} MB` : `${(n / 1024 ** 3).toFixed(1)} GB`;
+
+export const dueByCourse = (rows: readonly { course_id: number; due_on: Date | null }[]) =>
+  new Map(rows.map((r) => [r.course_id, rows.filter((x) => x.course_id === r.course_id).reduce((due: Date | null, x) => earliest(due, x.due_on), null)]));
+
+export const isWaiting = (status: "submitted" | "marked") => status === "submitted";
+
+const dayOrBlank = (d: Date | null) => (d ? new Date(d).toISOString().slice(0, 10) : "");
+
+export const progressCsv = (rows: readonly ProgressExport[]) =>
+  csv([
+    ["Email", "Name", "Group", "Status", "Course", "Enrolled", "Due", "Lessons done", "Lessons needed", "Finished", "Certificate", "Last seen"],
+    ...rows.map((r) => [r.email, r.name, r.group_name ?? "", r.status, r.course, r.enrolled ? "yes" : "no", r.due_on ?? "", r.done, r.required, dayOrBlank(r.completed_at), r.certificate ?? "", r.status === "invited" ? "" : dayOrBlank(r.last_seen)]),
+  ]);

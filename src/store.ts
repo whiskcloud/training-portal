@@ -1,6 +1,7 @@
+//purity:shell
 import { createHash, randomBytes } from "node:crypto";
 import { sql } from "./db.js";
-import { earliest, outline, type Course, type MailMode, type Lesson, type Module, type ModuleOutline, type Question, type Viewer } from "./model.js";
+import { dueByCourse, isWaiting, outline, type Course, type MailMode, type Lesson, type Module, type ModuleOutline, type Question, type Viewer } from "./model.js";
 import type { Identity } from "./whisk.js";
 
 export type Settings = {
@@ -83,8 +84,7 @@ export const viewer = async (id: Identity, editor: boolean): Promise<Viewer> => 
       union all
       select gc.course_id, gc.due_on from group_courses gc join learners le on le.group_id = gc.group_id where le.user_id = ${id.userId}`,
   ]);
-  const enrolled = rows.reduce((m, r) => m.set(r.course_id, earliest(m.get(r.course_id), r.due_on)), new Map<number, Date | null>());
-  return { editor, status: row?.status ?? "new", enrolled };
+  return { editor, status: row?.status ?? "new", enrolled: dueByCourse(rows) };
 };
 
 export const completedIn = async (userId: string | undefined, courseId: number): Promise<Set<number>> => {
@@ -219,7 +219,9 @@ export const addLearner = (l: { user_id: string; email: string; name: string; gr
       group_id = coalesce(excluded.group_id, learners.group_id), invite_url = excluded.invite_url, invited_at = now(),
       status = case when learners.status = 'active' then 'active' else 'invited' end`;
 
-export const setLearnerStatus = (userId: string, status: "active" | "removed" | "invited") => sql`update learners set status = ${status} where user_id = ${userId}`;
+export type AllowedStatus = "active" | "removed";
+
+export const setLearnerStatus = (userId: string, status: AllowedStatus | "invited") => sql`update learners set status = ${status} where user_id = ${userId}`;
 export const setLearnerGroup = (userId: string, groupId: number | null) => sql`update learners set group_id = ${groupId} where user_id = ${userId}`;
 
 export const enrol = (userId: string, courseId: number, dueOn: string | null, by: string) =>
@@ -279,13 +281,15 @@ export const submit = async (userId: string, lessonId: number, note: string, fil
   (await sql<{ id: number }[]>`insert into submissions (user_id, lesson_id, note, files) values (${userId}, ${lessonId}, ${note}, ${sql.json(files)}) returning id`)[0].id;
 
 export type QueueItem = Submission & { learner_name: string; learner_email: string; lesson_title: string; lesson_slug: string; course_title: string; course_slug: string };
-export const markingQueue = (status: "submitted" | "marked") =>
-  sql<QueueItem[]>`select ${submissionCols}, le.name as learner_name, le.email as learner_email, l.title as lesson_title, l.slug as lesson_slug,
+export const markingQueue = (status: "submitted" | "marked") => {
+  const waiting = isWaiting(status);
+  return sql<QueueItem[]>`select ${submissionCols}, le.name as learner_name, le.email as learner_email, l.title as lesson_title, l.slug as lesson_slug,
       co.title as course_title, co.slug as course_slug
     from submissions s join learners le on le.user_id = s.user_id join lessons l on l.id = s.lesson_id
     join modules m on m.id = l.module_id join courses co on co.id = m.course_id
-    where ${status === "submitted"} = (s.status = 'submitted')
-    order by ${status === "submitted" ? sql`s.created_at asc` : sql`s.marked_at desc`} limit 200`;
+    where ${waiting} = (s.status = 'submitted')
+    order by ${waiting ? sql`s.created_at asc` : sql`s.marked_at desc`} limit 200`;
+};
 
 export const submissionById = async (id: number): Promise<QueueItem | undefined> =>
   (await sql<QueueItem[]>`select ${submissionCols}, le.name as learner_name, le.email as learner_email, l.title as lesson_title, l.slug as lesson_slug,
@@ -309,10 +313,10 @@ export const grantUpload = (g: { upload_id: string; user_id: string; filename: s
     values (${g.upload_id}, ${g.user_id}, ${g.filename}, ${g.content_type}, ${g.bytes}) on conflict do nothing`;
 
 export const grantedFiles = async (userId: string, ids: string[]): Promise<FileRef[]> =>
-  ids.length === 0
-    ? []
-    : sql<FileRef[]>`select upload_id as id, filename as name, bytes::float8 as size, content_type as type from upload_grants
-        where user_id = ${userId} and upload_id in ${sql(ids)}`;
+  ids.length
+    ? sql<FileRef[]>`select upload_id as id, filename as name, bytes::float8 as size, content_type as type from upload_grants
+        where user_id = ${userId} and upload_id in ${sql(ids)}`
+    : [];
 
 export const fileOwner = async (uploadId: string) =>
   (await sql<{ user_id: string; filename: string }[]>`select user_id, filename from upload_grants where upload_id = ${uploadId}`)[0];

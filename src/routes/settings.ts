@@ -1,16 +1,20 @@
+//purity:shell
 import type { Context, Hono } from "hono";
 import { testEmail } from "../emails.js";
 import { baseUrl, emit, sendEmailNow } from "../events.js";
-import { isColor, isEmail, isPublicUrl, webhookEvents } from "../model.js";
+import { keyScope, readHook as readHookForm, readLook, readMail, testOutcome } from "../forms.js";
+import { isEmail } from "../model.js";
+import { actorName, text } from "../params.js";
 import * as store from "../store.js";
 import { apiPage, settingsPage, webhookPage } from "../views/admin.js";
 import { message } from "../views/pages.js";
-import { actorName, flash, idParam, navFor, notFound, render, text, who } from "../web.js";
+import { flash, idParam, navFor, notFound, render, who } from "../web.js";
 import { canAdmin, currentMode, devStub } from "../whisk.js";
 
 export const settingsRoutes = (app: Hono) => {
   const adminsOnly = async (c: Context, next: () => Promise<void>) => {
-    if (!canAdmin(who(c)))
+    const admin = canAdmin(who(c));
+    if (!admin)
       return render(c, "Not allowed", message("Only admins can change settings", "Ask an owner of this business to add you to its training-admins group."), { status: 403 });
     await next();
   };
@@ -35,38 +39,31 @@ export const settingsRoutes = (app: Hono) => {
 
   app.post("/edit/settings/look", async (c) => {
     const f = await c.req.parseBody();
-    const accent = text(f.accent, 7);
-    if (!isColor(accent)) return c.redirect("/edit/settings?err=color");
-    await store.saveLook({ portal_name: text(f.portal_name, 80) || "Training", tagline: text(f.tagline, 200), accent: accent.toLowerCase() });
+    const look = readLook(f);
+    if (!look) return c.redirect("/edit/settings?err=color");
+    await store.saveLook(look);
     await store.audit(actorName(who(c)), "Changed the portal's look");
     return c.redirect("/edit/settings?ok=saved");
   });
 
   app.post("/edit/settings/email", async (c) => {
     const f = await c.req.parseBody();
-    const mode = f.mail_mode === "off" ? "off" : "whisk";
-    const from = text(f.email_from, 200).toLowerCase();
-    const notify = text(f.notify_email, 200).toLowerCase();
-    if (from && !isEmail(from)) return c.redirect("/edit/settings?err=from#email");
-    if (notify && !isEmail(notify)) return c.redirect("/edit/settings?err=notify#email");
-    await store.saveMail({
-      mail_mode: mode,
-      email_from: from,
-      notify_email: notify,
-      reminders: f.reminders === "1",
-    });
-    await store.audit(actorName(who(c)), "Changed email settings", "", { mode });
+    const { problem, mail } = readMail(f);
+    if (problem) return c.redirect(`/edit/settings?err=${problem}#email`);
+    await store.saveMail(mail);
+    await store.audit(actorName(who(c)), "Changed email settings", "", { mode: mail.mail_mode });
     return c.redirect("/edit/settings?ok=saved#email");
   });
 
   app.post("/edit/settings/test-email", async (c) => {
     const to = text((await c.req.parseBody()).to, 200) || who(c).email || "";
-    if (!isEmail(to)) return c.redirect("/edit/settings?err=from#email");
+    const addressed = isEmail(to);
+    if (!addressed) return c.redirect("/edit/settings?err=from#email");
     const m = await testEmail(await store.settings(), to);
     const id = await store.queueEmail({ kind: "test", ...m });
     try {
       const result = await sendEmailNow(id);
-      return c.redirect(`/edit/settings?ok=${result === "demo" ? "test_held" : "test_sent"}#email`);
+      return c.redirect(`/edit/settings?ok=${testOutcome(result)}#email`);
     } catch {
       return c.redirect("/edit/settings?err=test#email");
     }
@@ -84,7 +81,7 @@ export const settingsRoutes = (app: Hono) => {
     const f = await c.req.parseBody();
     const label = text(f.label, 80);
     if (!label) return c.redirect("/edit/settings/api?err=label");
-    const scope = f.scope === "write" ? "write" : "read";
+    const scope = keyScope(f.scope);
     const key = await store.createKey(label, scope, actorName(who(c)));
     await store.audit(actorName(who(c)), "Made an API key", "", { name: label, access: scope });
     return apiView(c, key);
@@ -96,12 +93,7 @@ export const settingsRoutes = (app: Hono) => {
     return c.redirect("/edit/settings/api?ok=key_off");
   });
 
-  const readHook = async (c: Context) => {
-    const f = await c.req.parseBody({ all: true });
-    const url = text(f.url, 500);
-    const events = (Array.isArray(f.events) ? f.events : [f.events]).filter((e): e is string => typeof e === "string" && (webhookEvents as readonly string[]).includes(e));
-    return { url, events, active: f.active === "1", problem: !(isPublicUrl(url) || (devStub() && /^http:\/\/localhost:\d+\//.test(url))) ? "url" : events.length === 0 ? "events" : "" };
-  };
+  const readHook = async (c: Context) => readHookForm(await c.req.parseBody({ all: true }), devStub());
 
   app.post("/edit/settings/api/webhooks", async (c) => {
     const h = await readHook(c);

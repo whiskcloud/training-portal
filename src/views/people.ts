@@ -10,13 +10,12 @@ const fmt = (d: Date | string) => new Date(d).toLocaleDateString("en-US", { day:
 const fmtTime = (d: Date | string) => new Date(d).toLocaleString("en-US", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 const day = (d: Date | string | null) => (d ? new Date(d).toISOString().slice(0, 10) : "");
 const selected = (on: boolean) => (on ? raw(" selected") : "");
-const today = () => new Date();
 
 export const statusBadge = (s: string) =>
   s === "active" ? html`<span class="badge good">Active</span>` : s === "removed" ? html`<span class="badge bad">Removed</span>` : html`<span class="badge">Invited</span>`;
 
-export const dueBadge = (due: Date | string | null, complete: boolean) => {
-  const state = dueState(due ? new Date(due) : null, complete, today());
+export const dueBadge = (due: Date | string | null, complete: boolean, today: Date) => {
+  const state = dueState(due ? new Date(due) : null, complete, today);
   if (state === "none" || state === "done") return "";
   const label = `Due ${fmt(due!)}`;
   return state === "overdue" ? html`<span class="badge bad">Overdue</span>` : state === "soon" ? html`<span class="badge warn">${label}</span>` : html`<span class="badge">${label}</span>`;
@@ -127,6 +126,7 @@ export const inviteResultsPage = (results: InviteResult[], problems: { line: num
 };
 
 export type LearnerView = {
+  today: Date;
   r: LearnerRow;
   courses: LearnerCourse[];
   allCourses: Course[];
@@ -160,7 +160,7 @@ export const learnerPage = (v: LearnerView) => {
           <tbody>${v.courses.map((c) => html`<tr>
             <td><b>${c.title}</b><div class="row small" style="gap:6px;margin-top:4px">
               ${c.enrolled ? (c.via_group ? html`<span class="muted">Through their group</span>` : html`<span class="muted">Enrolled</span>`) : html`<span class="muted">Started on their own</span>`}
-              ${dueBadge(c.due_on, !!c.certificate)}</div></td>
+              ${dueBadge(c.due_on, !!c.certificate, v.today)}</div></td>
             <td style="min-width:150px"><div class="bar"><i style="width:${c.required ? Math.round((c.done / c.required) * 100) : 0}%"></i></div>
               <span class="small muted">${c.done} of ${c.required}</span>
               ${c.certificate ? html`<br><a class="small" href="/verify/${c.certificate}">${icon.award} Certificate</a>` : ""}</td>

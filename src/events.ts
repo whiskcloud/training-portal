@@ -1,15 +1,22 @@
+//purity:shell
 import { randomUUID } from "node:crypto";
+import { deliveryError, pendingDelivery, skippedNote, unsentEmail } from "./delivery-rules.js";
 import { deliver, mailIsOn, type Mail } from "./mail.js";
 import { webhookSignature, type WebhookEvent } from "./model.js";
+import { courseRefAt, type Ref } from "./refs.js";
 import * as store from "./store.js";
 import { postJson } from "./outbound.js";
 import { currentMode, devStub, enqueue, isPreview, log, queueAvailable } from "./whisk.js";
+
+export { learnerRef, lessonRef } from "./refs.js";
+export type { Ref } from "./refs.js";
 
 export const baseUrl = () => (process.env.WHISK_PUBLIC_URL ?? `http://localhost:${process.env.PORT ?? 8080}`).replace(/\/$/, "");
 
 const dispatch = async (name: string, data: Record<string, unknown>, dedupe: string, run: () => Promise<void>) => {
   const inline = () => void run().catch((err) => log.warn({ err: String(err), name }, "background work failed"));
-  if (!queueAvailable() || isPreview()) return inline();
+  const runHere = !queueAvailable() || isPreview();
+  if (runHere) return inline();
   try {
     await enqueue(name, data, dedupe);
   } catch (err) {
@@ -22,8 +29,10 @@ export const email = async (kind: string, message: Mail | Promise<Mail>) => {
   try {
     const m = await message;
     const id = await store.queueEmail({ kind, ...m });
-    if (currentMode().hold) return void (await store.markEmail(id, "demo", heldEmail));
-    if (!mailIsOn(await store.settings())) return void (await store.markEmail(id, "skipped", "Email is off."));
+    const held = currentMode().hold;
+    if (held) return void (await store.markEmail(id, "demo", heldEmail));
+    const on = mailIsOn(await store.settings());
+    if (!on) return void (await store.markEmail(id, "skipped", "Email is off."));
     await dispatch("email.send", { email_id: id }, `email-${id}`, async () => void (await sendEmailNow(id)));
   } catch (err) {
     log.error({ err: String(err), kind }, "could not queue an email");
@@ -33,15 +42,16 @@ export const email = async (kind: string, message: Mail | Promise<Mail>) => {
 const heldEmail = "Demo: recorded, not sent.";
 
 export const sendEmailNow = async (id: number, last = true): Promise<"sent" | "skipped" | "demo" | undefined> => {
-  const e = await store.emailById(id);
-  if (!e || e.status !== "pending") return;
-  if (currentMode().hold) {
+  const e = unsentEmail(await store.emailById(id));
+  if (!e) return;
+  const held = currentMode().hold;
+  if (held) {
     await store.markEmail(id, "demo", heldEmail);
     return "demo";
   }
   try {
     const result = await deliver(await store.settings(), { to: e.to_email, subject: e.subject, html: e.html, text: e.text });
-    await store.markEmail(id, result, result === "skipped" ? "Email is off." : "");
+    await store.markEmail(id, result, skippedNote(result));
     return result;
   } catch (err) {
     if (last) await store.markEmail(id, "failed", String((err as Error).message ?? err));
@@ -49,24 +59,17 @@ export const sendEmailNow = async (id: number, last = true): Promise<"sent" | "s
   }
 };
 
-export type Ref = Record<string, unknown>;
-export const learnerRef = (l: { user_id: string; email: string; name: string; group_name?: string | null }): Ref => ({
-  id: l.user_id,
-  email: l.email,
-  name: l.name,
-  group: l.group_name ?? null,
-});
-export const courseRef = (c: { id: number; slug: string; title: string }): Ref => ({ id: c.id, slug: c.slug, title: c.title, url: `${baseUrl()}/courses/${c.slug}` });
-export const lessonRef = (l: { id: number; slug: string; title: string; kind: string }): Ref => ({ id: l.id, slug: l.slug, title: l.title, kind: l.kind });
+export const courseRef = (c: { id: number; slug: string; title: string }): Ref => courseRefAt(baseUrl(), c);
 
 export const emit = async (event: WebhookEvent | "ping", data: Ref, only?: number) => {
   try {
     const hooks = only ? [await store.webhookById(only)].filter((h) => h !== undefined) : await store.hooksFor(event);
-    if (hooks.length === 0) return;
+    if (!hooks.length) return;
     const payload = { id: `evt_${randomUUID()}`, type: event, created_at: new Date().toISOString(), data };
     for (const h of hooks) {
       const id = await store.recordDelivery(h.id, event, payload);
-      if (currentMode().hold) {
+      const held = currentMode().hold;
+      if (held) {
         await store.holdDelivery(id);
         continue;
       }
@@ -77,14 +80,9 @@ export const emit = async (event: WebhookEvent | "ping", data: Ref, only?: numbe
   }
 };
 
-export const deliverWebhookNow = async (id: number) => {
-  const d = await store.deliveryById(id);
-  if (!d || d.status !== "pending") return;
-  if (currentMode().hold) return void (await store.holdDelivery(id));
+const attempt = async (d: store.Delivery & { url: string; secret: string }, id: number): Promise<{ status: number | null; error: string }> => {
   const body = JSON.stringify(d.payload);
   const t = Math.floor(Date.now() / 1000);
-  let status: number | null = null;
-  let error = "";
   try {
     const headers = {
       "content-type": "application/json",
@@ -94,11 +92,18 @@ export const deliverWebhookNow = async (id: number) => {
       "webhook-signature": webhookSignature(d.secret, t, body),
     };
     const res = await postJson(d.url, headers, body, 10_000, devStub());
-    status = res.status;
-    if (!res.ok) error = `The receiver answered ${res.status}.`;
+    return { status: res.status, error: res.ok ? "" : `The receiver answered ${res.status}.` };
   } catch (err) {
-    error = (err as Error).name === "TimeoutError" ? "No answer within 10 seconds." : `Could not connect: ${(err as Error).message}`;
+    return { status: null, error: deliveryError(err as Error) };
   }
+};
+
+export const deliverWebhookNow = async (id: number) => {
+  const d = pendingDelivery(await store.deliveryById(id));
+  if (!d) return;
+  const held = currentMode().hold;
+  if (held) return void (await store.holdDelivery(id));
+  const { status, error } = await attempt(d, id);
   await store.deliveryAttempt(id, status, error);
   if (error) throw new Error(error);
 };
