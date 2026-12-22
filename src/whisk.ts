@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { Inngest } from "inngest";
 import pino from "pino";
 import { devAnswer } from "./dev-stub.js";
+import { apiFailure, apiRequest, appPath, hasQueue, isDevStub, isPreviewEnv, methodFor } from "./whisk-rules.js";
 
 export const env = (name: string, fallback?: string): string => {
   const v = process.env[name] ?? fallback;
@@ -19,20 +20,17 @@ export type { ApiError, Identity, Mode } from "./identity.js";
 
 export const identity = (h: (name: string) => string | undefined): Identity => mode.guest(fromHeaders(h), h("cookie"));
 
-export const appApi = (path: string) => env("WHISK_QUEUE_URL").replace(/\/events$/, "") + path;
+export const appApi = (path: string) => appPath(env("WHISK_QUEUE_URL"), path);
 
-export const whiskApi = async <T>(path: string, body?: unknown, method = body === undefined ? "GET" : "POST"): Promise<T> => {
+export const whiskApi = async <T>(path: string, body?: unknown, method = methodFor(body)): Promise<T> => {
   const refused = mode.refuse(method, path);
   if (refused) throw Object.assign(new Error(refused.message), { api: refused });
   const stub = devStub();
   if (stub) return (await devApi(path, body, method)) as T;
-  const res = await fetch(appApi(path), {
-    method,
-    headers: { "content-type": "application/json", authorization: `Bearer ${env("WHISK_SERVICE_TOKEN")}` },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  const res = await fetch(appApi(path), apiRequest(env("WHISK_SERVICE_TOKEN"), method, body));
   const json = (await res.json().catch(() => ({}))) as { error?: ApiError };
-  if (!res.ok) throw Object.assign(new Error(json.error?.message ?? `Whisk API ${res.status}`), { api: json.error });
+  const failure = apiFailure(res, json);
+  if (failure) throw Object.assign(new Error(failure.message), { api: failure.api });
   return json as T;
 };
 
@@ -45,7 +43,7 @@ export const inngest = new Inngest({
   logger: log,
 });
 
-export const queueAvailable = () => !!process.env.WHISK_QUEUE_URL && !!process.env.WHISK_SERVICE_TOKEN;
+export const queueAvailable = () => hasQueue(process.env);
 
 export const enqueue = async (name: string, data: unknown, dedupeKey?: string): Promise<void> => {
   const res = await fetch(env("WHISK_QUEUE_URL"), {
@@ -55,7 +53,7 @@ export const enqueue = async (name: string, data: unknown, dedupeKey?: string): 
   });
   if (!res.ok) throw new Error(`enqueue ${name}: ${res.status} ${await res.text()}`);
 };
-export const isPreview = () => (process.env.WHISK_ENV ?? "").startsWith("preview:");
+export const isPreview = () => isPreviewEnv(process.env);
 
 let mode: Mode = plainMode;
 export const setMode = (m: Mode) => {
@@ -63,7 +61,7 @@ export const setMode = (m: Mode) => {
 };
 export const currentMode = () => mode;
 
-export const devStub = () => process.env.WHISK_DEV === "1" && !process.env.WHISK_QUEUE_URL;
+export const devStub = () => isDevStub(process.env);
 const devBase = () => process.env.WHISK_PUBLIC_URL ?? `http://localhost:${process.env.PORT ?? 8080}`;
 
 export const devApi = async (path: string, body: unknown, method: string): Promise<unknown> => {

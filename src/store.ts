@@ -1,7 +1,8 @@
 //purity:shell
 import { createHash, randomBytes } from "node:crypto";
 import { sql } from "./db.js";
-import { dueByCourse, isWaiting, outline, type Course, type MailMode, type Lesson, type Module, type ModuleOutline, type Question, type Viewer } from "./model.js";
+import type { CourseRow } from "./views/editor.js";
+import { anywhere, byId, dueByCourse, isWaiting, outline, type Course, type MailMode, type Lesson, type Module, type ModuleOutline, type Question, type Viewer } from "./model.js";
 import type { Identity } from "./whisk.js";
 
 export type Settings = {
@@ -171,7 +172,7 @@ export const learners = (f: { group?: number; status?: string; q?: string } = {}
   sql<LearnerRow[]>`${learnerSelect}
     where (${f.group ?? null}::int is null or le.group_id = ${f.group ?? null})
       and (${f.status ?? null}::text is null or le.status = ${f.status ?? null})
-      and (${f.q ?? null}::text is null or le.email ilike ${"%" + (f.q ?? "") + "%"} or le.name ilike ${"%" + (f.q ?? "") + "%"})
+      and (${f.q ?? null}::text is null or le.email ilike ${anywhere(f.q)} or le.name ilike ${anywhere(f.q)})
     order by le.last_seen desc limit 1000`;
 
 export const learner = async (userId: string): Promise<LearnerRow | undefined> => (await sql<LearnerRow[]>`${learnerSelect} where le.user_id = ${userId}`)[0];
@@ -331,7 +332,7 @@ export const auditLog = (before?: number) =>
 export const auditFor = (subject: string) =>
   sql<AuditRow[]>`select id, at, actor, action, subject, detail from audit where subject = ${subject} order by id desc limit 50`;
 
-export const groupById = async (id: number): Promise<Group | undefined> => (await groups()).find((g) => g.id === id);
+export const groupById = async (id: number): Promise<Group | undefined> => byId(await groups(), id);
 export const createGroup = async (name: string): Promise<number | undefined> =>
   (await sql<{ id: number }[]>`insert into groups (name) values (${name}) on conflict (name) do nothing returning id`)[0]?.id;
 export const renameGroup = async (id: number, name: string): Promise<boolean> =>
@@ -469,3 +470,52 @@ export const reorder = async (table: "courses" | "modules" | "lessons" | "questi
     for (const [i, id] of ids.entries()) await tx`update ${tx(table)} set position = ${i} where id = ${id}`;
   });
 };
+
+export const editorCourses = () =>
+  sql<CourseRow[]>`
+      select co.id, co.slug, co.title, co.summary, co.published, co.position, co.access,
+        (select count(*)::int from lessons l join modules m on m.id = l.module_id where m.course_id = co.id) as lessons,
+        (select count(distinct p.user_id)::int from progress p join lessons l on l.id = p.lesson_id join modules m on m.id = l.module_id where m.course_id = co.id) as learners
+      from courses co order by co.position, co.id`;
+export const courseSlugs = () => sql<{ slug: string }[]>`select slug from courses`;
+export const createCourse = async (slug: string, title: string, summary: string): Promise<number> =>
+  (await sql<{ id: number }[]>`insert into courses (slug, title, summary, position)
+      values (${slug}, ${title}, ${summary}, (select coalesce(max(position), 0) + 1 from courses)) returning id`)[0].id;
+export const createFirstModule = (courseId: number) => sql`insert into modules (course_id, title, position) values (${courseId}, 'Getting started', 0)`;
+export const courseIds = () => sql<{ id: number }[]>`select id from courses order by position, id`;
+export const slugClashes = (slug: string, courseId: number) => sql`select 1 from courses where slug = ${slug} and id <> ${courseId}`;
+export const updateCourse = (id: number, c: { title: string; slug: string; summary: string; published: boolean; access: string }) =>
+  sql`update courses set title = ${c.title}, slug = ${c.slug}, summary = ${c.summary},
+      published = ${c.published}, access = ${c.access}, updated_at = now() where id = ${id}`;
+export const deleteCourse = (id: number) => sql`delete from courses where id = ${id}`;
+
+export const createModule = async (courseId: number, title: string): Promise<number> =>
+  (await sql<{ id: number }[]>`insert into modules (course_id, title, position)
+      values (${courseId}, ${title}, (select coalesce(max(position), 0) + 1 from modules where course_id = ${courseId})) returning id`)[0].id;
+export const updateModule = (id: number, title: string, summary: string) => sql`update modules set title = ${title}, summary = ${summary} where id = ${id}`;
+export const moduleIds = (courseId: number) => sql<{ id: number }[]>`select id from modules where course_id = ${courseId} order by position, id`;
+export const deleteModule = (id: number) => sql`delete from modules where id = ${id}`;
+
+export const lessonSlugs = (courseId: number, except: number) =>
+  sql<{ slug: string }[]>`select l.slug from lessons l join modules m on m.id = l.module_id where m.course_id = ${courseId} and l.id <> ${except}`;
+export const createLesson = async (l: { module_id: number; title: string; slug: string; kind: string; minutes: number }): Promise<number> =>
+  (await sql<{ id: number }[]>`insert into lessons (module_id, title, slug, kind, minutes, position)
+      values (${l.module_id}, ${l.title}, ${l.slug}, ${l.kind}, ${l.minutes},
+        (select coalesce(max(position), 0) + 1 from lessons where module_id = ${l.module_id})) returning id`)[0].id;
+export const updateLesson = (id: number, l: Pick<Lesson, "title" | "slug" | "kind" | "body" | "minutes" | "pass_mark" | "depth" | "optional">) =>
+  sql`update lessons set title = ${l.title}, slug = ${l.slug}, kind = ${l.kind},
+      body = ${l.body}, minutes = ${l.minutes},
+      pass_mark = ${l.pass_mark}, depth = ${l.depth}, optional = ${l.optional},
+      updated_at = now() where id = ${id}`;
+export const lessonIds = (moduleId: number) => sql<{ id: number }[]>`select id from lessons where module_id = ${moduleId} order by position, id`;
+export const deleteLesson = (id: number) => sql`delete from lessons where id = ${id}`;
+export const setLessonVideo = (id: number, uploadId: string) => sql`update lessons set video_upload_id = ${uploadId}, updated_at = now() where id = ${id}`;
+
+export const createQuestion = (lessonId: number, q: Pick<Question, "prompt" | "choices" | "explanation">) =>
+  sql`insert into questions (lesson_id, prompt, choices, explanation, position)
+      values (${lessonId}, ${q.prompt}, ${sql.json(q.choices)}, ${q.explanation}, (select coalesce(max(position), 0) + 1 from questions where lesson_id = ${lessonId}))`;
+export const questionLesson = async (id: number): Promise<number | undefined> => (await sql<{ lesson_id: number }[]>`select lesson_id from questions where id = ${id}`)[0]?.lesson_id;
+export const updateQuestion = (id: number, q: Pick<Question, "prompt" | "choices" | "explanation">) =>
+  sql`update questions set prompt = ${q.prompt}, choices = ${sql.json(q.choices)}, explanation = ${q.explanation} where id = ${id}`;
+export const questionIds = (lessonId: number) => sql<{ id: number }[]>`select id from questions where lesson_id = ${lessonId} order by position, id`;
+export const deleteQuestion = (id: number) => sql`delete from questions where id = ${id}`;

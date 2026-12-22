@@ -1,6 +1,6 @@
 //purity:shell
 import { serve as nodeServe } from "@hono/node-server";
-import { Hono, type Context } from "hono";
+import { Hono } from "hono";
 import { serve as inngestServe } from "inngest/hono";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { api } from "./api.js";
@@ -13,10 +13,10 @@ import { peopleRoutes } from "./routes/people.js";
 import { settingsRoutes } from "./routes/settings.js";
 import { js } from "./views/scripts.js";
 import { css } from "./views/styles.js";
-import { isApiPath, safeName, safeRef } from "./params.js";
+import { isApiPath, safeName, safeRef, stopWithinMs } from "./params.js";
 import { crashPage } from "./views/layout.js";
-import { message } from "./views/pages.js";
-import { notFound, render, who } from "./web.js";
+import { forbidUnless, unknownPath } from "./flows/answer.js";
+import { reply, unless, who } from "./web.js";
 import { canEdit, devStub, env, inngest, log } from "./whisk.js";
 
 if (process.env.SENTRY_DSN) {
@@ -96,22 +96,14 @@ if (dev) {
 
 learnRoutes(app);
 
-const editorsOnly = async (c: Context, next: () => Promise<void>) => {
-  const mayEdit = canEdit(who(c));
-  if (!mayEdit)
-    return render(c, "Not allowed", message("This part is for trainers", "Ask an owner of this business to add you to its trainers group."), { status: 403 });
-  await next();
-};
+const editorsOnly = unless((c) => forbidUnless(canEdit(who(c)), "This part is for trainers", "Ask an owner of this business to add you to its trainers group."));
 app.use("/edit", editorsOnly);
 app.use("/edit/*", editorsOnly);
 courseRoutes(app);
 peopleRoutes(app);
 settingsRoutes(app);
 
-app.notFound((c) => {
-  const asApi = isApiPath(c.req.path);
-  return asApi ? c.json({ error: { code: "NOT_FOUND", message: "There is no such API endpoint.", fix: "GET /api/v1 lists the endpoints." } }, 404) : notFound(c);
-});
+app.notFound((c) => reply(c, unknownPath(c.req.path)));
 
 app.onError(async (err, c) => {
   log.error({ request_id: who(c).requestId, err: err.message, stack: err.stack }, "unhandled error");
@@ -130,7 +122,7 @@ const shutdown = () => {
     await sql.end({ timeout: 5 });
     process.exit(0);
   });
-  setTimeout(() => process.exit(1), (Number(process.env.WHISK_STOP_GRACE ?? 28) - 2) * 1000).unref();
+  setTimeout(() => process.exit(1), stopWithinMs(process.env.WHISK_STOP_GRACE)).unref();
 };
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);

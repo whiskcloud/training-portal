@@ -33,8 +33,9 @@ export const intIn = (v: unknown, lo: number, hi: number, fallback: number) => {
 };
 export const posInt = (v: unknown) => {
   const n = Number(v);
-  return Number.isInteger(n) && n > 0 ? n : 0;
+  return Number.isInteger(n) && n > 0 && n < 2 ** 31 ? n : 0;
 };
 export const safeRef = (requestId: string) => requestId.replace(/[^A-Za-z0-9_-]/g, "") || "none";
 export const safeName = (id: string) => id.replace(/[^A-Za-z0-9_-]/g, "");
+export const stopWithinMs = (graceSeconds: string | undefined) => (Number(graceSeconds ?? 28) - 2) * 1000;
 export const isApiPath = (path: string) => path.startsWith("/api/");

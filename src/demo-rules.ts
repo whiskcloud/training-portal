@@ -69,6 +69,4 @@ export const refusedPosts: readonly { path: string; why: Refusal; as: "page" | "
   { path: "/edit/settings/api/webhooks/:id", why: "locked", as: "page", back: "/edit/settings/api" },
 ];
 
-export const wantsJson = (as: "page" | "json") => as === "json";
-
 export const isVisitor = (id: Identity) => id.audience === "anonymous";

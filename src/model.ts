@@ -261,3 +261,7 @@ export const progressCsv = (rows: readonly ProgressExport[]) =>
     ["Email", "Name", "Group", "Status", "Course", "Enrolled", "Due", "Lessons done", "Lessons needed", "Finished", "Certificate", "Last seen"],
     ...rows.map((r) => [r.email, r.name, r.group_name ?? "", r.status, r.course, r.enrolled ? "yes" : "no", r.due_on ?? "", r.done, r.required, dayOrBlank(r.completed_at), r.certificate ?? "", r.status === "invited" ? "" : dayOrBlank(r.last_seen)]),
   ]);
+
+export const anywhere = (q: string | undefined) => `%${q ?? ""}%`;
+
+export const byId = <T extends { id: number }>(items: readonly T[], id: number) => items.find((x) => x.id === id);

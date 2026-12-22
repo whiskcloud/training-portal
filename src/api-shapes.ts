@@ -1,4 +1,5 @@
 import { isDay, isEmail, type Course, type InviteRow } from "./model.js";
+import { posInt } from "./params.js";
 import type { AllowedStatus, CertificateRow, Group, LearnerCourse, LearnerRow, ProgressExport } from "./store.js";
 
 type Body = Record<string, unknown> | undefined;
@@ -11,7 +12,7 @@ const no = (code: string, message: string, fix: string): { ok: false; problem: P
 export const isReadOnlyViolation = (method: string, scope: "read" | "write") => method !== "GET" && scope !== "write";
 
 export const courseKey = (v: unknown): { id: number } | { slug: string } | undefined => {
-  if (typeof v === "number" || (typeof v === "string" && /^\d+$/.test(v))) return { id: Number(v) };
+  if (typeof v === "number" || (typeof v === "string" && /^\d+$/.test(v))) return { id: posInt(v) };
   return typeof v === "string" ? { slug: v } : undefined;
 };
 

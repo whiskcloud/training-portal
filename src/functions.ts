@@ -2,8 +2,7 @@
 import { reminderEmail } from "./emails.js";
 import { baseUrl, deliverWebhookNow, sendEmailNow, email } from "./events.js";
 import { inTurn } from "./in-turn.js";
-import { mailIsOn } from "./mail.js";
-import { dueReminders, invitedLink } from "./people-rules.js";
+import { dueReminders, invitedLink, sendsReminders } from "./people-rules.js";
 import * as store from "./store.js";
 import { inngest } from "./whisk.js";
 
@@ -37,9 +36,8 @@ export const deliverWebhook = inngest.createFunction(
 
 export const reminders = inngest.createFunction({ id: "reminders", triggers: [{ cron: "0 9 * * *" }] }, async ({ step }) => {
   const due = await step.run("find-learners", async () => {
-    const s = await store.settings();
-    const on = mailIsOn(s);
-    if (!s.reminders || !on) return [];
+    const on = sendsReminders(await store.settings());
+    if (!on) return [];
     const now = new Date();
     return dueReminders(await store.reminderCandidates(), now);
   });

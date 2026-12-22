@@ -223,7 +223,7 @@ Each certificate has its own link that anyone can open to check it is genuine. T
   },
 ];
 
-type SampleLearner = {
+export type SampleLearner = {
   user_id: string;
   email: string;
   name: string;

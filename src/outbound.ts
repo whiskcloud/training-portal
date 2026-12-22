@@ -3,7 +3,7 @@ import { lookup as dnsLookup, type LookupAddress } from "node:dns";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { BlockList, isIP } from "node:net";
-import { addressFamily, isCallable, isLocalStub } from "./delivery-rules.js";
+import { addressFamily, noneSafe, postPlan, postResult } from "./delivery-rules.js";
 
 const ranges: readonly (readonly [string, number, "ipv4" | "ipv6"])[] = [
   ["0.0.0.0", 8, "ipv4"],
@@ -43,15 +43,13 @@ const refused = (host: string) => Object.assign(new Error(`${host} is a private 
 
 type LookupCallback = (err: NodeJS.ErrnoException | null, address: string | LookupAddress[], family?: number) => void;
 
-const noneSafe = (list: readonly LookupAddress[]) => list.length === 0 || list.some((a) => isPrivateAddress(a.address));
-
 const isPrivateLiteral = (host: string) => isIP(host) !== 0 && isPrivateAddress(host);
 
 const guardedLookup = (hostname: string, options: { all?: boolean }, cb: LookupCallback) =>
   dnsLookup(hostname, { ...options, all: true }, (err, addresses) => {
     if (err) return cb(err, []);
     const list = addresses as LookupAddress[];
-    const unsafe = noneSafe(list);
+    const unsafe = noneSafe(list, isPrivateAddress);
     if (unsafe) return cb(refused(hostname), []);
     return options.all ? cb(null, list) : cb(null, list[0].address, list[0].family);
   });
@@ -60,13 +58,9 @@ export type PostResult = { status: number; ok: boolean };
 
 export const postJson = (raw: string, headers: Record<string, string>, body: string, timeoutMs: number, allowLocal = false): Promise<PostResult> =>
   new Promise((resolve, reject) => {
-    const url = new URL(raw);
-    const local = isLocalStub(url, allowLocal);
-    const callable = isCallable(url, local);
-    if (!callable) return reject(new Error("Only https addresses are called."));
-    const host = url.hostname.replace(/^\[|\]$/g, "");
-    const forbidden = !local && isPrivateLiteral(host);
-    if (forbidden) return reject(refused(host));
+    const { url, local, host, refusal } = postPlan(raw, allowLocal, isPrivateLiteral);
+    const refusals = { scheme: () => new Error("Only https addresses are called."), address: () => refused(host) };
+    if (refusal) return reject(refusals[refusal]());
     const send = local ? httpRequest : httpsRequest;
     const req = send(
       url,
@@ -78,8 +72,7 @@ export const postJson = (raw: string, headers: Record<string, string>, body: str
       (res: IncomingMessage) => {
         res.resume();
         clearTimeout(timer);
-        const status = res.statusCode ?? 0;
-        resolve({ status, ok: status >= 200 && status < 300 });
+        resolve(postResult(res.statusCode));
       },
     );
     const timer = setTimeout(() => req.destroy(Object.assign(new Error("No answer in time."), { name: "TimeoutError" })), timeoutMs);

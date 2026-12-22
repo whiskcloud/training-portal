@@ -1,5 +1,5 @@
-import { reminderDue } from "./model.js";
-import type { InviteResult } from "./people.js";
+import { mailOn, reminderDue, type MailMode } from "./model.js";
+import type { InviteResult } from "./flows/enrolment.js";
 import type { LearnerCourse, LearnerRow, ReminderRow } from "./store.js";
 
 export const dayOf = (d: Date | null) => (d ? new Date(d).toISOString().slice(0, 10) : null);
@@ -32,3 +32,5 @@ export const dueReminders = (rows: readonly ReminderRow[], now: Date) =>
     .filter((r) => reminderDue(r.last_seen ? new Date(r.last_seen) : null, r.reminded_at ? new Date(r.reminded_at) : null, now))
     .slice(0, 500)
     .map((r) => r.user_id);
+
+export const sendsReminders = (s: { reminders: boolean; mail_mode: MailMode }) => s.reminders && mailOn(s);

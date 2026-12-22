@@ -1,21 +1,15 @@
 //purity:shell
-import type { Context, Hono } from "hono";
+import type { Hono } from "hono";
 import { sql } from "./db.js";
-import { demoMode, demoOn, isVisitor, leaveCookie, refusals, refusedPosts, startCookie, tablesToEmpty, wantsJson, type Refusal } from "./demo-rules.js";
+import { refusalAnswer } from "./flows/demo.js";
+import { demoMode, demoOn, isVisitor, leaveCookie, refusedPosts, startCookie, tablesToEmpty } from "./demo-rules.js";
 import { sampleData } from "./seed.js";
 import * as store from "./store.js";
-import { landing, refusedPage } from "./views/demo.js";
-import { render, who } from "./web.js";
+import { landing } from "./views/demo.js";
+import { render, reply, who } from "./web.js";
 import { inngest, log, setMode } from "./whisk.js";
 
 export { asGuest, cookieName, cookieValue, demoMode, demoOn, guestId, leaveCookie, refusal, refusals, startCookie, tablesToEmpty } from "./demo-rules.js";
-
-const refuse = async (c: Context, why: Refusal, as: "page" | "json", back: string): Promise<Response> => {
-  const r = refusals[why];
-  const json = wantsJson(as);
-  if (json) return c.json({ error: `${r.message} ${r.fix}`, code: r.code, fix: r.fix }, 403);
-  return render(c, "Not in the demo", refusedPage(r, back), { status: 403 });
-};
 
 export const reset = () =>
   sql.begin(async (tx) => {
@@ -51,7 +45,7 @@ export const demo = (app: Hono, env: Readonly<Record<string, string | undefined>
     return render(c, "Live demo", landing((await store.settings()).portal_name));
   });
 
-  for (const r of refusedPosts) app.post(r.path, (c) => refuse(c, r.why, r.as, r.back));
+  for (const r of refusedPosts) app.post(r.path, (c) => reply(c, refusalAnswer(r.why, r.as, r.back)));
 
   log.info("demo mode is on");
   return [demoReset];

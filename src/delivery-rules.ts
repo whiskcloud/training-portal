@@ -13,3 +13,18 @@ export const deliveryError = (err: Error) => (err.name === "TimeoutError" ? "No 
 export const isLocalStub = (url: URL, allowLocal: boolean) => allowLocal && url.protocol === "http:" && url.hostname === "localhost";
 
 export const isCallable = (url: URL, local: boolean) => url.protocol === "https:" || local;
+
+export const noneSafe = (list: readonly { address: string }[], isPrivate: (ip: string) => boolean) => list.length === 0 || list.some((a) => isPrivate(a.address));
+
+export const postPlan = (raw: string, allowLocal: boolean, isPrivateLiteral: (host: string) => boolean) => {
+  const url = new URL(raw);
+  const local = isLocalStub(url, allowLocal);
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  const refusal = !isCallable(url, local) ? ("scheme" as const) : !local && isPrivateLiteral(host) ? ("address" as const) : undefined;
+  return { url, local, host, refusal };
+};
+
+export const postResult = (statusCode: number | undefined) => {
+  const status = statusCode ?? 0;
+  return { status, ok: status >= 200 && status < 300 };
+};
